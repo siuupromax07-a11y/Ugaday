@@ -1,4 +1,15 @@
 const MAX_PLAYERS = 10;
+const BOT_NAMES = [
+  'Бот Макс',
+  'Бот Алиса',
+  'Бот Рома',
+  'Бот Лера',
+  'Бот Тимур',
+  'Бот Ника',
+  'Бот Денис',
+  'Бот Соня',
+  'Бот Кирилл',
+];
 
 export default {
   async fetch(request, env) {
@@ -124,11 +135,16 @@ export class GameRoomDurableObject {
 
   async alarm() {
     const room = await this.ensureRoom();
-    if (
-      room.phase === 'PLAYING' &&
-      room.turnEndsAt &&
-      Date.now() >= room.turnEndsAt - 200
-    ) {
+    if (room.phase !== 'PLAYING') return;
+    const now = Date.now();
+
+    if (room.botActionAt && now >= room.botActionAt - 150) {
+      room.botActionAt = null;
+      await this.executeBotStep(room);
+      return;
+    }
+
+    if (room.turnEndsAt && now >= room.turnEndsAt - 150) {
       const active = room.players.find((p) => p.id === room.currentTurnPlayerId);
       this.pushChat(
         room,
@@ -182,6 +198,7 @@ export class GameRoomDurableObject {
         seatIndex: p.seatIndex,
         connected: p.connected,
         isHost: p.isHost,
+        isBot: p.isBot,
         character: hide ? null : p.character,
         characterCategory: hide ? undefined : p.characterCategory,
         assignedBy: hide ? undefined : p.assignedBy,
@@ -234,14 +251,119 @@ export class GameRoomDurableObject {
     }
   }
 
+  async scheduleNextAlarm(room) {
+    if (room.phase !== 'PLAYING' || !room.currentTurnPlayerId) {
+      room.turnEndsAt = null;
+      room.botActionAt = null;
+      await this.state.storage.deleteAlarm();
+      return;
+    }
+    const candidates = [];
+    if (room.turnEndsAt) candidates.push(room.turnEndsAt);
+    if (room.botActionAt) candidates.push(room.botActionAt);
+    if (candidates.length > 0) {
+      await this.state.storage.setAlarm(Math.min(...candidates));
+    }
+  }
+
   async scheduleTurnAlarm(room) {
     if (room.phase !== 'PLAYING' || !room.currentTurnPlayerId) {
       room.turnEndsAt = null;
+      room.botActionAt = null;
       await this.state.storage.deleteAlarm();
       return;
     }
     room.turnEndsAt = Date.now() + room.turnDurationSec * 1000;
-    await this.state.storage.setAlarm(room.turnEndsAt);
+    const active = room.players.find((p) => p.id === room.currentTurnPlayerId);
+    room.botActionAt = active && active.isBot && !active.guessed ? Date.now() + 1300 : null;
+    await this.scheduleNextAlarm(room);
+  }
+
+  async executeBotStep(room) {
+    const bot = room.players.find((p) => p.id === room.currentTurnPlayerId);
+    if (!bot || !bot.isBot || bot.guessed || !bot.character) {
+      await this.advanceTurn(room);
+      return;
+    }
+    if (room.activeQuestion && room.activeQuestion.askerId === bot.id) {
+      await this.advanceTurn(room);
+      return;
+    }
+    try {
+      const qaHistory = bot.qaHistory || [];
+      const histText = qaHistory.length
+        ? qaHistory.map((x, i) => `${i + 1}. «${x.question}» -> ${x.answer}`).join('\n')
+        : 'Вопросов ещё не было.';
+      const move = await this.callGeminiJSON(
+        `История вопросов:\n${histText}\nЗадано вопросов: ${bot.questionsAsked}. Выбери action="ask" (новый вопрос Да/Нет) или action="guess" (если уверен).`,
+        'Ты игрок-бот в игре «Кто я?». Не зная своего персонажа, логически угадай его по ответам.',
+        {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['ask', 'guess'] },
+            text: { type: 'string' },
+          },
+          required: ['action', 'text'],
+        }
+      );
+
+      if (move.action === 'guess') {
+        const check = await this.callGeminiJSON(
+          `Загадано: «${bot.character}». Догадка: «${move.text}».`,
+          'Ты судья игры «Кто я?». Верни matched (boolean) и explanation (коротко).',
+          {
+            type: 'object',
+            properties: { matched: { type: 'boolean' }, explanation: { type: 'string' } },
+            required: ['matched', 'explanation'],
+          }
+        );
+        if (check.matched) {
+          await this.markPlayerGuessed(room, bot, check.explanation);
+          return;
+        }
+        this.pushChat(room, bot.id, bot.name, 'guess', `${bot.name} назвал(а) «${move.text}» — мимо.`);
+        await this.advanceTurn(room);
+        return;
+      }
+
+      const qText = (move.text || 'Я человек?').trim().slice(0, 140);
+      bot.questionsAsked += 1;
+      bot.askedHistory.push(qText);
+      const q = {
+        id: crypto.randomUUID().slice(0, 12),
+        askerId: bot.id,
+        askerName: bot.name,
+        text: qText,
+        createdAt: Date.now(),
+        votes: [],
+      };
+      room.activeQuestion = q;
+      this.pushChat(room, bot.id, bot.name, 'question', qText);
+
+      const ans = await this.callGeminiJSON(
+        `Загаданный персонаж: «${bot.character}». Вопрос: «${qText}». Ответь vote ("yes"|"no"|"maybe") и коротко note без спойлеров.`,
+        'Ты честный ведущий игры «Кто я?». Не называй имя персонажа.',
+        {
+          type: 'object',
+          properties: {
+            vote: { type: 'string', enum: ['yes', 'no', 'maybe'] },
+            note: { type: 'string' },
+          },
+          required: ['vote', 'note'],
+        }
+      );
+      room.activeQuestion.aiAnswer = ans;
+      const label = ans.vote === 'yes' ? 'Да' : ans.vote === 'no' ? 'Нет' : 'Частично';
+      if (!bot.qaHistory) bot.qaHistory = [];
+      bot.qaHistory.push({ question: qText, answer: label });
+      room.botActionAt = Date.now() + 1800;
+      await this.scheduleNextAlarm(room);
+      await this.saveRoom();
+      this.broadcastState();
+    } catch (err) {
+      this.broadcastToast('error', err instanceof Error ? err.message : 'Ошибка хода бота.');
+      await this.advanceTurn(room);
+    }
   }
 
   async advanceTurn(room) {
@@ -250,6 +372,7 @@ export class GameRoomDurableObject {
       room.phase = 'GAME_OVER';
       room.currentTurnPlayerId = null;
       room.turnEndsAt = null;
+      room.botActionAt = null;
       room.activeQuestion = null;
       room.pendingGuess = null;
       await this.state.storage.deleteAlarm();
@@ -368,6 +491,17 @@ export class GameRoomDurableObject {
         ? room.players.find((p) => p.id === msg.playerId)
         : undefined;
 
+      if (!player && room.phase !== 'LOBBY' && !room.players.some((p) => p.connected)) {
+        room.phase = 'LOBBY';
+        room.players = [];
+        room.currentTurnPlayerId = null;
+        room.turnEndsAt = null;
+        room.activeQuestion = null;
+        room.pendingGuess = null;
+        room.chat = [];
+        await this.state.storage.deleteAlarm();
+      }
+
       if (player) {
         player.connected = true;
         player.name = cleanName;
@@ -464,9 +598,46 @@ export class GameRoomDurableObject {
           p.hasAssignedTarget = false;
           p.hints = [];
           p.askedHistory = [];
+          p.qaHistory = [];
         }
         if (room.mode === 'friends') {
           room.phase = 'ASSIGNING';
+          const bots = room.players.filter((p) => p.isBot);
+          if (bots.length > 0) {
+            try {
+              const botChars = await this.callGeminiJSON(
+                `Сгенерируй ровно ${bots.length} разных узнаваемых персонажей на русском языке.`,
+                'Ты ведущий игры «Кто я?». Верни JSON массив {name, tag}.',
+                {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { name: { type: 'string' }, tag: { type: 'string' } },
+                    required: ['name', 'tag'],
+                  },
+                }
+              );
+              bots.forEach((bot, idx) => {
+                const bIdx = room.players.findIndex((pl) => pl.id === bot.id);
+                const target = room.players[(bIdx + 1) % room.players.length];
+                if (target) {
+                  const pick = botChars[idx % botChars.length];
+                  target.character = pick.name;
+                  target.characterCategory = pick.tag;
+                  target.assignedBy = bot.name;
+                }
+                bot.hasAssignedTarget = true;
+              });
+            } catch (err) {
+              room.phase = 'LOBBY';
+              this.send(ws, {
+                type: 'error',
+                message: err instanceof Error ? err.message : 'Ошибка ИИ при назначении ботов.',
+              });
+              this.broadcastState();
+              return;
+            }
+          }
           this.pushChat(
             room,
             'system',
@@ -474,6 +645,11 @@ export class GameRoomDurableObject {
             'system',
             'Каждый участник загадывает персонажа для соседа справа!'
           );
+          if (room.players.every((p) => p.hasAssignedTarget)) {
+            room.phase = 'PLAYING';
+            room.currentTurnPlayerId = room.players[0] ? room.players[0].id : null;
+            await this.scheduleTurnAlarm(room);
+          }
           await this.saveRoom();
           this.broadcastState();
           return;
@@ -777,12 +953,61 @@ export class GameRoomDurableObject {
         break;
       }
 
+      case 'add_bot': {
+        if (!actor.isHost || room.phase !== 'LOBBY') return;
+        if (room.players.length >= MAX_PLAYERS) {
+          this.send(ws, { type: 'error', message: 'Комната заполнена (максимум 10 игроков).' });
+          return;
+        }
+        const existing = new Set(room.players.map((p) => p.name));
+        const botName =
+          BOT_NAMES.find((n) => !existing.has(n)) ||
+          `Бот #${room.players.filter((p) => p.isBot).length + 1}`;
+        room.players.push({
+          id: crypto.randomUUID().slice(0, 12),
+          name: botName,
+          seatIndex: room.players.length,
+          connected: true,
+          isHost: false,
+          isBot: true,
+          character: null,
+          guessed: false,
+          questionsAsked: 0,
+          hintsUsed: 0,
+          maxHints: room.maxHintsPerPlayer,
+          score: 0,
+          hasAssignedTarget: false,
+          hints: [],
+          askedHistory: [],
+          qaHistory: [],
+        });
+        this.pushChat(room, 'system', 'Лобби', 'system', `${botName} (ИИ) сел за стол.`);
+        await this.saveRoom();
+        this.broadcastState();
+        break;
+      }
+
+      case 'remove_bot': {
+        if (!actor.isHost || room.phase !== 'LOBBY') return;
+        const idx = room.players.findIndex((p) => p.id === msg.botId && p.isBot);
+        if (idx === -1) return;
+        const [removed] = room.players.splice(idx, 1);
+        room.players.forEach((p, i) => {
+          p.seatIndex = i;
+        });
+        this.pushChat(room, 'system', 'Лобби', 'system', `${removed.name} убран со стола.`);
+        await this.saveRoom();
+        this.broadcastState();
+        break;
+      }
+
       case 'next_round': {
         if (!actor.isHost) return;
         room.roundNumber += 1;
         room.phase = 'LOBBY';
         room.currentTurnPlayerId = null;
         room.turnEndsAt = null;
+        room.botActionAt = null;
         room.activeQuestion = null;
         room.pendingGuess = null;
         await this.state.storage.deleteAlarm();

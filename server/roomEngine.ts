@@ -19,10 +19,23 @@ import {
 } from '../src/shared/protocol.ts';
 import {
   answerQuestionWithAI,
+  decideBotMoveWithAI,
   generateCharactersWithAI,
   generateHintWithAI,
   verifyGuessWithAI,
 } from './ai.ts';
+
+const BOT_NAMES = [
+  'Бот Макс',
+  'Бот Алиса',
+  'Бот Рома',
+  'Бот Лера',
+  'Бот Тимур',
+  'Бот Ника',
+  'Бот Денис',
+  'Бот Соня',
+  'Бот Кирилл',
+];
 
 interface InternalPlayer {
   id: string;
@@ -30,6 +43,7 @@ interface InternalPlayer {
   seatIndex: number;
   connected: boolean;
   isHost: boolean;
+  isBot?: boolean;
   character: string | null;
   characterCategory?: string;
   assignedBy?: string;
@@ -42,6 +56,7 @@ interface InternalPlayer {
   hasAssignedTarget: boolean;
   hints: HintEntry[];
   askedHistory: string[];
+  qaHistory: Array<{ question: string; answer: string }>;
   ws: WebSocket | null;
 }
 
@@ -57,6 +72,7 @@ interface InternalRoom {
   currentTurnPlayerId: string | null;
   turnEndsAt: number | null;
   turnTimer: NodeJS.Timeout | null;
+  botTimer: NodeJS.Timeout | null;
   activeQuestion: ActiveQuestion | null;
   pendingGuess: PendingGuessCheck | null;
   chat: ChatMessage[];
@@ -71,9 +87,10 @@ const rooms = new Map<string, InternalRoom>();
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
-    const anyConnected = room.players.some((p) => p.connected);
-    if (!anyConnected && now - room.lastActivityAt > 15 * 60 * 1000) {
+    const anyHumanConnected = room.players.some((p) => !p.isBot && p.connected);
+    if (!anyHumanConnected && now - room.lastActivityAt > 15 * 60 * 1000) {
       if (room.turnTimer) clearTimeout(room.turnTimer);
+      if (room.botTimer) clearTimeout(room.botTimer);
       rooms.delete(code);
     }
   }
@@ -127,6 +144,7 @@ function buildStateForViewer(room: InternalRoom, viewerId: string): RoomStateVie
       seatIndex: p.seatIndex,
       connected: p.connected,
       isHost: p.isHost,
+      isBot: p.isBot,
       character: hideCharacter ? null : p.character,
       characterCategory: hideCharacter ? undefined : p.characterCategory,
       assignedBy: hideCharacter ? undefined : p.assignedBy,
@@ -208,7 +226,98 @@ function scheduleTurnTimer(room: InternalRoom): void {
   }, room.turnDurationSec * 1000);
 }
 
+function scheduleBotTurn(room: InternalRoom): void {
+  if (room.botTimer) {
+    clearTimeout(room.botTimer);
+    room.botTimer = null;
+  }
+  if (room.phase !== 'PLAYING' || !room.currentTurnPlayerId) return;
+  const bot = room.players.find((p) => p.id === room.currentTurnPlayerId);
+  if (!bot || !bot.isBot || bot.guessed || !bot.character) return;
+
+  const botId = bot.id;
+  room.botTimer = setTimeout(async () => {
+    if (room.phase !== 'PLAYING' || room.currentTurnPlayerId !== botId || bot.guessed || !bot.character) {
+      return;
+    }
+    try {
+      const move = await decideBotMoveWithAI(
+        bot.qaHistory,
+        bot.hints.map((h) => h.text),
+        bot.questionsAsked
+      );
+      if (room.phase !== 'PLAYING' || room.currentTurnPlayerId !== botId) return;
+
+      if (move.action === 'guess') {
+        const check = await verifyGuessWithAI(bot.character, move.text);
+        if (room.phase !== 'PLAYING' || room.currentTurnPlayerId !== botId) return;
+        if (check.matched) {
+          markPlayerGuessed(room, bot, check.explanation);
+          return;
+        }
+        pushChat(room, {
+          senderId: bot.id,
+          senderName: bot.name,
+          type: 'guess',
+          text: `${bot.name} предположил(а): «${move.text}» — мимо.`,
+        });
+        broadcastState(room);
+        room.botTimer = setTimeout(() => {
+          if (room.phase === 'PLAYING' && room.currentTurnPlayerId === botId) {
+            advanceTurn(room);
+          }
+        }, 1200);
+        return;
+      }
+
+      bot.questionsAsked += 1;
+      bot.askedHistory.push(move.text);
+      const q: ActiveQuestion = {
+        id: makeId(),
+        askerId: bot.id,
+        askerName: bot.name,
+        text: move.text,
+        createdAt: Date.now(),
+        votes: [],
+      };
+      room.activeQuestion = q;
+      pushChat(room, {
+        senderId: bot.id,
+        senderName: bot.name,
+        type: 'question',
+        text: move.text,
+      });
+      broadcastState(room);
+
+      const ans = await answerQuestionWithAI(bot.character, move.text);
+      if (room.phase !== 'PLAYING' || room.currentTurnPlayerId !== botId) return;
+      if (room.activeQuestion?.id === q.id) {
+        room.activeQuestion.aiAnswer = ans;
+      }
+      const label = ans.vote === 'yes' ? 'Да' : ans.vote === 'no' ? 'Нет' : 'Частично';
+      bot.qaHistory.push({ question: move.text, answer: label });
+      broadcastState(room);
+
+      room.botTimer = setTimeout(() => {
+        if (room.phase === 'PLAYING' && room.currentTurnPlayerId === botId) {
+          advanceTurn(room);
+        }
+      }, 1800);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Бот пропустил ход из-за ошибки ИИ.';
+      broadcastToast(room, 'error', errMsg);
+      if (room.phase === 'PLAYING' && room.currentTurnPlayerId === botId) {
+        advanceTurn(room);
+      }
+    }
+  }, 1300);
+}
+
 function advanceTurn(room: InternalRoom): void {
+  if (room.botTimer) {
+    clearTimeout(room.botTimer);
+    room.botTimer = null;
+  }
   const unguessed = room.players.filter((p) => !p.guessed);
   if (unguessed.length === 0) {
     finishRound(room);
@@ -234,12 +343,17 @@ function advanceTurn(room: InternalRoom): void {
   room.currentTurnPlayerId = nextPlayer ? nextPlayer.id : unguessed[0].id;
   scheduleTurnTimer(room);
   broadcastState(room);
+  scheduleBotTurn(room);
 }
 
 function finishRound(room: InternalRoom): void {
   if (room.turnTimer) {
     clearTimeout(room.turnTimer);
     room.turnTimer = null;
+  }
+  if (room.botTimer) {
+    clearTimeout(room.botTimer);
+    room.botTimer = null;
   }
   room.phase = 'GAME_OVER';
   room.currentTurnPlayerId = null;
@@ -269,6 +383,7 @@ function startPlayingPhase(room: InternalRoom): void {
     text: `Раунд ${room.roundNumber} начался! Первым ходит ${first?.name ?? 'игрок'}.`,
   });
   broadcastState(room);
+  scheduleBotTurn(room);
 }
 
 function markPlayerGuessed(
@@ -354,6 +469,7 @@ export function attachSocketToEngine(ws: WebSocket): void {
           currentTurnPlayerId: null,
           turnEndsAt: null,
           turnTimer: null,
+          botTimer: null,
           activeQuestion: null,
           pendingGuess: null,
           chat: [],
@@ -368,6 +484,24 @@ export function attachSocketToEngine(ws: WebSocket): void {
       let player = msg.playerId
         ? room.players.find((p) => p.id === msg.playerId)
         : undefined;
+
+      if (!player && room.phase !== 'LOBBY' && !room.players.some((p) => !p.isBot && p.connected)) {
+        if (room.turnTimer) {
+          clearTimeout(room.turnTimer);
+          room.turnTimer = null;
+        }
+        if (room.botTimer) {
+          clearTimeout(room.botTimer);
+          room.botTimer = null;
+        }
+        room.phase = 'LOBBY';
+        room.players = [];
+        room.currentTurnPlayerId = null;
+        room.turnEndsAt = null;
+        room.activeQuestion = null;
+        room.pendingGuess = null;
+        room.chat = [];
+      }
 
       if (player) {
         player.connected = true;
@@ -395,6 +529,7 @@ export function attachSocketToEngine(ws: WebSocket): void {
           seatIndex: room.players.length,
           connected: true,
           isHost: isFirst,
+          isBot: false,
           character: null,
           guessed: false,
           questionsAsked: 0,
@@ -404,6 +539,7 @@ export function attachSocketToEngine(ws: WebSocket): void {
           hasAssignedTarget: false,
           hints: [],
           askedHistory: [],
+          qaHistory: [],
           ws,
         };
         room.players.push(player);
@@ -481,17 +617,53 @@ export function attachSocketToEngine(ws: WebSocket): void {
           p.hasAssignedTarget = false;
           p.hints = [];
           p.askedHistory = [];
+          p.qaHistory = [];
         }
 
         if (room.mode === 'friends') {
           room.phase = 'ASSIGNING';
+          const bots = room.players.filter((p) => p.isBot);
+          if (bots.length > 0) {
+            try {
+              const botChars = await generateCharactersWithAI(
+                bots.length,
+                room.category,
+                room.usedCharacters
+              );
+              bots.forEach((bot, idx) => {
+                const targetInfo = getAssignmentTarget(room, bot.id);
+                const targetPlayer = targetInfo
+                  ? room.players.find((pl) => pl.id === targetInfo.id)
+                  : undefined;
+                if (targetPlayer) {
+                  const pick = botChars[idx % botChars.length];
+                  targetPlayer.character = pick.name;
+                  targetPlayer.characterCategory = pick.tag;
+                  targetPlayer.assignedBy = bot.name;
+                  room.usedCharacters.push(pick.name);
+                }
+                bot.hasAssignedTarget = true;
+              });
+            } catch (err) {
+              room.phase = 'LOBBY';
+              const errMsg =
+                err instanceof Error ? err.message : 'Ошибка ИИ при назначении ботов.';
+              broadcastToast(room, 'error', errMsg);
+              broadcastState(room);
+              return;
+            }
+          }
           pushChat(room, {
             senderId: 'system',
             senderName: 'Игра',
             type: 'system',
             text: 'Каждый участник загадывает персонажа для соседа справа!',
           });
-          broadcastState(room);
+          if (room.players.every((p) => p.hasAssignedTarget)) {
+            startPlayingPhase(room);
+          } else {
+            broadcastState(room);
+          }
           return;
         }
 
@@ -807,11 +979,76 @@ export function attachSocketToEngine(ws: WebSocket): void {
         break;
       }
 
+      case 'add_bot': {
+        if (!actor.isHost || room.phase !== 'LOBBY') return;
+        if (room.players.length >= MAX_PLAYERS) {
+          sendToSocket(ws, {
+            type: 'error',
+            message: `За столом уже максимум ${MAX_PLAYERS} игроков.`,
+          });
+          return;
+        }
+        const existingNames = new Set(room.players.map((p) => p.name));
+        const nextName =
+          BOT_NAMES.find((n) => !existingNames.has(n)) ||
+          `Бот #${room.players.filter((p) => p.isBot).length + 1}`;
+        const bot: InternalPlayer = {
+          id: makeId(),
+          name: nextName,
+          seatIndex: room.players.length,
+          connected: true,
+          isHost: false,
+          isBot: true,
+          character: null,
+          guessed: false,
+          questionsAsked: 0,
+          hintsUsed: 0,
+          maxHints: room.maxHintsPerPlayer,
+          score: 0,
+          hasAssignedTarget: false,
+          hints: [],
+          askedHistory: [],
+          qaHistory: [],
+          ws: null,
+        };
+        room.players.push(bot);
+        pushChat(room, {
+          senderId: 'system',
+          senderName: 'Лобби',
+          type: 'system',
+          text: `${bot.name} (ИИ) сел за стол.`,
+        });
+        broadcastState(room);
+        break;
+      }
+
+      case 'remove_bot': {
+        if (!actor.isHost || room.phase !== 'LOBBY') return;
+        const idx = room.players.findIndex((p) => p.id === msg.botId && p.isBot);
+        if (idx === -1) return;
+        const [removed] = room.players.splice(idx, 1);
+        room.players.forEach((p, i) => {
+          p.seatIndex = i;
+        });
+        pushChat(room, {
+          senderId: 'system',
+          senderName: 'Лобби',
+          type: 'system',
+          text: `${removed.name} убран со стола.`,
+        });
+        broadcastState(room);
+        break;
+      }
+
       case 'next_round': {
         if (!actor.isHost) return;
         if (room.turnTimer) {
           clearTimeout(room.turnTimer);
           room.turnTimer = null;
+        }
+        if (room.botTimer) {
+          clearTimeout(room.botTimer);
+          room.botTimer = null;
         }
         room.roundNumber += 1;
         room.phase = 'LOBBY';
@@ -830,6 +1067,7 @@ export function attachSocketToEngine(ws: WebSocket): void {
           p.hasAssignedTarget = false;
           p.hints = [];
           p.askedHistory = [];
+          p.qaHistory = [];
         }
         pushChat(room, {
           senderId: 'system',

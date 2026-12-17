@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { Check, HelpCircle, Lightbulb, Send, User } from 'lucide-react';
+import { Bot, Check, HelpCircle, Lightbulb, Send, User, X } from 'lucide-react';
 import type { GameMode, GamePhase, PlayerView } from '../shared/protocol';
 
 const CARD_BACK_IMAGE = '/src/assets/images/mystery_card_back_1797484905732.jpg';
@@ -8,18 +8,22 @@ interface PlayerCardProps {
   player: PlayerView;
   isMe: boolean;
   isTurn: boolean;
+  isViewerHost: boolean;
   phase: GamePhase;
   mode: GameMode;
   onSendCustomHint: (targetPlayerId: string, text: string) => void;
+  onRemoveBot: (botId: string) => void;
 }
 
 export const PlayerCard = memo(function PlayerCard({
   player,
   isMe,
   isTurn,
+  isViewerHost,
   phase,
   mode,
   onSendCustomHint,
+  onRemoveBot,
 }: PlayerCardProps) {
   const [hintOpen, setHintOpen] = useState(false);
   const [hintDraft, setHintDraft] = useState('');
@@ -50,6 +54,7 @@ export const PlayerCard = memo(function PlayerCard({
       <div className="flex items-start justify-between gap-2 mb-3">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
+            {player.isBot && <Bot className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
             <span className="font-display font-semibold text-sm text-white truncate">
               {player.name}
             </span>
@@ -58,23 +63,35 @@ export const PlayerCard = memo(function PlayerCard({
             )}
           </div>
           <div className="text-xs text-emerald-100/60 mt-0.5 tabular-nums truncate">
-            {player.isHost ? 'Хост' : `Место ${player.seatIndex + 1}`}
+            {player.isHost ? 'Хост' : player.isBot ? 'ИИ-бот' : `Место ${player.seatIndex + 1}`}
             {!player.connected && ' · не в сети'}
             {player.score > 0 && ` · ${player.score} очк.`}
           </div>
         </div>
 
-        {isTurn && phase === 'PLAYING' && (
-          <span className="text-xs font-semibold text-amber-300 whitespace-nowrap shrink-0">
-            Ход
-          </span>
-        )}
-        {player.guessed && (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-300 whitespace-nowrap shrink-0">
-            <Check className="w-3.5 h-3.5" />
-            #{player.guessRank ?? 1}
-          </span>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isViewerHost && player.isBot && phase === 'LOBBY' && (
+            <button
+              type="button"
+              onClick={() => onRemoveBot(player.id)}
+              aria-label={`Убрать ${player.name}`}
+              className="p-1 rounded-lg text-emerald-100/60 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {isTurn && phase === 'PLAYING' && (
+            <span className="text-xs font-semibold text-amber-300 whitespace-nowrap">
+              Ход
+            </span>
+          )}
+          {player.guessed && (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-300 whitespace-nowrap">
+              <Check className="w-3.5 h-3.5" />
+              #{player.guessRank ?? 1}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Forehead Character Card Slot */}

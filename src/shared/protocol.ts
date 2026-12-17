@@ -48,6 +48,7 @@ export interface PlayerView {
   seatIndex: number;
   connected: boolean;
   isHost: boolean;
+  isBot?: boolean;
   character: string | null; // Hidden (null) for the viewer themselves until guessed or GAME_OVER
   characterCategory?: string;
   assignedBy?: string;
@@ -149,6 +150,8 @@ export type ClientMessage =
   | { type: 'end_turn' }
   | { type: 'send_chat'; text: string }
   | { type: 'next_round' }
+  | { type: 'add_bot' }
+  | { type: 'remove_bot'; botId: string }
   | { type: 'ping' };
 
 export type ServerMessage =

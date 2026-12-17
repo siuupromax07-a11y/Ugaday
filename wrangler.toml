@@ -1,0 +1,18 @@
+name = "kto-ya-game"
+main = "cloudflare-deploy/worker.js"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "GAME_ROOMS", class_name = "GameRoomDurableObject" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoomDurableObject"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/ws", "/api/*"]
+not_found_handling = "single-page-application"

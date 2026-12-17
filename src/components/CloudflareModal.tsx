@@ -63,7 +63,7 @@ export function CloudflareModal({
         </div>
 
         <p className="text-sm text-emerald-100/80 leading-relaxed mb-4">
-          В папке <code className="font-mono text-amber-200">cloudflare-deploy/</code> собрана чистая версия игры без сборки: три файла для Cloudflare Pages (<code className="font-mono">index.html</code>, <code className="font-mono">styles.css</code>, <code className="font-mono">app.js</code>) и чистый JavaScript-воркер (<code className="font-mono">worker.js</code>) с Durable Objects.
+          В корне репозитория добавлен <code className="font-mono text-amber-200">wrangler.toml</code> — при подключении GitHub к <strong>Cloudflare Workers</strong> (команда сборки <code className="font-mono">npm run build</code>, деплой <code className="font-mono">npx wrangler deploy</code>) сайт и WebSocket-комнаты (<code className="font-mono">/ws</code>) разворачиваются вместе на одном домене. Если фронтенд на <strong>Cloudflare Pages</strong>, укажите адрес воркера ниже.
         </p>
 
         {/* Direct Download Buttons */}

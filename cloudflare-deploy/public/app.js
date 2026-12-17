@@ -113,9 +113,18 @@
 
   function buildWsEndpoint(roomCode) {
     if (state.workerUrl.trim()) {
-      const base = state.workerUrl.trim().replace(/\/+$/, '');
-      const sep = base.includes('?') ? '&' : '?';
-      return `${base}${sep}room=${encodeURIComponent(roomCode)}`;
+      let clean = state.workerUrl.trim();
+      if (!/^wss?:\/\//i.test(clean)) {
+        clean = /^https?:\/\//i.test(clean)
+          ? clean.replace(/^http/i, 'ws')
+          : `wss://${clean}`;
+      }
+      const parsed = new URL(clean);
+      if (!parsed.pathname || parsed.pathname === '/') {
+        parsed.pathname = '/ws';
+      }
+      parsed.searchParams.set('room', roomCode);
+      return parsed.toString();
     }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}/ws?room=${encodeURIComponent(roomCode)}`;
@@ -130,13 +139,37 @@
       state.manualClose = false;
     }
 
+    let endpoint;
+    try {
+      endpoint = buildWsEndpoint(params.roomCode);
+    } catch {
+      showToast('Некорректный адрес Cloudflare Worker (нужен wss://.../ws)', 'error');
+      return;
+    }
+
     const storedId = sessionStorage.getItem(`ktoya_pid_${params.roomCode}`) || undefined;
-    const ws = new WebSocket(buildWsEndpoint(params.roomCode));
+    let ws;
+    try {
+      ws = new WebSocket(endpoint);
+    } catch {
+      showToast('Не удалось открыть WebSocket-соединение.', 'error');
+      return;
+    }
+
     state.ws = ws;
+    let didOpen = false;
     $('btn-join').disabled = true;
     $('btn-join').textContent = 'Подключение...';
 
+    const timeoutId = setTimeout(() => {
+      if (!didOpen && ws.readyState !== WebSocket.OPEN) {
+        ws.close();
+      }
+    }, 6000);
+
     ws.onopen = () => {
+      didOpen = true;
+      clearTimeout(timeoutId);
       $('btn-join').disabled = false;
       $('btn-join').textContent = 'Войти за стол';
       ws.send(
@@ -198,9 +231,18 @@
     };
 
     ws.onclose = () => {
+      clearTimeout(timeoutId);
       $('btn-join').disabled = false;
       $('btn-join').textContent = 'Войти за стол';
-      if (!state.manualClose && state.joinParams) {
+      if (state.manualClose) return;
+      if (!didOpen) {
+        showToast(
+          'Сервер /ws недоступен. Укажите адрес Cloudflare Worker или деплойте через wrangler.toml.',
+          'error'
+        );
+        return;
+      }
+      if (state.joinParams) {
         setTimeout(() => {
           if (state.joinParams && !state.manualClose) connect(state.joinParams);
         }, 2000);
@@ -269,6 +311,8 @@
     $('turn-console').classList.toggle('hidden', !isMyTurn);
 
     if (r.phase === 'LOBBY') {
+      $('btn-add-bot').classList.toggle('hidden', !isHost);
+      $('btn-add-bot').disabled = r.players.length >= 10;
       $('btn-start-game').classList.toggle('hidden', !isHost);
       $('btn-start-game').disabled = r.aiBusy;
       $('btn-start-game').textContent = r.aiBusy ? 'ИИ раздаёт роли...' : 'Начать игру';
@@ -357,13 +401,18 @@
             ? `<button type="button" class="btn btn-ghost btn-sm js-friend-hint" data-target="${escapeHtml(p.id)}">Дать подсказку</button>`
             : '';
 
+        const removeBotBtn =
+          isHost && p.isBot && r.phase === 'LOBBY'
+            ? `<button type="button" class="btn btn-ghost btn-sm js-remove-bot" data-bot="${escapeHtml(p.id)}">✕</button>`
+            : '';
+
         card.innerHTML = `
           <div class="seat-head">
             <div>
               <div class="seat-name">${escapeHtml(p.name)}${isMe ? ' · Вы' : ''}</div>
-              <div class="seat-sub">${p.isHost ? 'Хост' : `Место ${p.seatIndex + 1}`}${p.score > 0 ? ` · ${p.score} очк.` : ''}</div>
+              <div class="seat-sub">${p.isHost ? 'Хост' : p.isBot ? 'ИИ-бот' : `Место ${p.seatIndex + 1}`}${p.score > 0 ? ` · ${p.score} очк.` : ''}</div>
             </div>
-            ${isTurn ? '<span class="text-amber muted-xs font-bold">Ход</span>' : p.guessed ? `<span class="text-emerald muted-xs font-bold">#${p.guessRank || 1}</span>` : ''}
+            ${removeBotBtn || (isTurn ? '<span class="text-amber muted-xs font-bold">Ход</span>' : p.guessed ? `<span class="text-emerald muted-xs font-bold">#${p.guessRank || 1}</span>` : '')}
           </div>
           ${bodyHtml}
           ${hintAction}
@@ -523,6 +572,7 @@
     $('btn-mute').textContent = state.muted ? 'Звук: Выкл' : 'Звук: Вкл';
   };
 
+  $('btn-add-bot').onclick = () => send({ type: 'add_bot' });
   $('btn-start-game').onclick = () => send({ type: 'start_game' });
   $('room-mode').onchange = (e) => send({ type: 'update_settings', mode: e.target.value });
   $('room-category').onchange = (e) => send({ type: 'update_settings', category: e.target.value });
@@ -544,6 +594,11 @@
   });
 
   $('players-grid').addEventListener('click', (e) => {
+    const remBtn = e.target.closest('.js-remove-bot');
+    if (remBtn) {
+      send({ type: 'remove_bot', botId: remBtn.dataset.bot });
+      return;
+    }
     const btn = e.target.closest('.js-friend-hint');
     if (!btn) return;
     const card = btn.closest('.seat-card');

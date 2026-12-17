@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   Copy,
   HelpCircle,
@@ -53,6 +54,7 @@ function generateRoomCode(): string {
 export default function App() {
   const {
     status,
+    connectionError,
     playerId,
     roomState,
     serverTimeOffset,
@@ -61,6 +63,7 @@ export default function App() {
     leaveRoom,
     send,
     pushToast,
+    clearConnectionError,
   } = useGameSocket();
 
   const [playerName, setPlayerName] = useState(() => {
@@ -516,6 +519,22 @@ export default function App() {
                     </div>
                   </div>
 
+                  {connectionError && (
+                    <div className="rounded-xl bg-rose-950/80 border border-rose-500/40 px-3.5 py-3 text-xs text-rose-100 space-y-2">
+                      <p className="leading-relaxed">{connectionError}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearConnectionError();
+                          setCfModalOpen(true);
+                        }}
+                        className="font-semibold text-amber-300 hover:underline underline-offset-4"
+                      >
+                        Открыть настройки Cloudflare Workers
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={status === 'connecting'}
@@ -756,14 +775,25 @@ export default function App() {
                         </p>
                       </div>
                       {isHost && (
-                        <button
-                          type="button"
-                          disabled={roomState.aiBusy}
-                          onClick={() => send({ type: 'start_game' })}
-                          className="min-h-[42px] px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-display font-bold text-sm transition-colors disabled:opacity-60 whitespace-nowrap"
-                        >
-                          {roomState.aiBusy ? 'ИИ раздаёт роли...' : 'Начать игру'}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={roomState.players.length >= MAX_PLAYERS}
+                            onClick={() => send({ type: 'add_bot' })}
+                            className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 whitespace-nowrap"
+                          >
+                            <Bot className="w-4 h-4 text-amber-300" />
+                            <span>Добавить бота</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={roomState.aiBusy}
+                            onClick={() => send({ type: 'start_game' })}
+                            className="min-h-[42px] px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-display font-bold text-sm transition-colors disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {roomState.aiBusy ? 'ИИ раздаёт роли...' : 'Начать игру'}
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -1042,9 +1072,11 @@ export default function App() {
                         player={p}
                         isMe={p.id === playerId}
                         isTurn={p.id === roomState.currentTurnPlayerId}
+                        isViewerHost={isHost}
                         phase={roomState.phase}
                         mode={roomState.mode}
                         onSendCustomHint={handleSendCustomHint}
+                        onRemoveBot={(botId) => send({ type: 'remove_bot', botId })}
                       />
                     ))}
                   </div>

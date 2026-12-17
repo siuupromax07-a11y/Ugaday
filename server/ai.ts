@@ -187,3 +187,54 @@ export async function verifyGuessWithAI(
     explanation: (parsed.explanation || '').trim(),
   };
 }
+
+export async function decideBotMoveWithAI(
+  qaHistory: Array<{ question: string; answer: string }>,
+  hints: string[],
+  questionsAsked: number
+): Promise<{ action: 'ask' | 'guess'; text: string }> {
+  const ai = getAiClient();
+
+  const historyText =
+    qaHistory.length > 0
+      ? qaHistory.map((item, i) => `${i + 1}. «${item.question}» -> ${item.answer}`).join('\n')
+      : 'Вопросов ещё не было.';
+  const hintsText =
+    hints.length > 0 ? `Подсказки: ${hints.join(' | ')}` : '';
+
+  const mustGuessNote =
+    questionsAsked >= 6
+      ? 'Ты уже задал достаточно вопросов — если есть сильная версия, выбери action="guess" и назови персонажа.'
+      : 'Если ещё мало информации (меньше 3 вопросов), обязательно выбери action="ask" и задай сужающий вопрос на Да/Нет.';
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    store: false,
+    generation_config: { thinking_level: 'low' },
+    system_instruction:
+      'Ты игрок-бот в настольной игре «Кто я?». Ты НЕ знаешь своего персонажа и пытаешься логически отгадать его по ответам. Говори на русском языке. Возвращай JSON {action: "ask"|"guess", text: string}.',
+    input: `История твоих вопросов и ответов:\n${historyText}\n${hintsText}\n${mustGuessNote}\nЕсли action="ask", задай 1 короткий вопрос на Да/Нет (не повторяй прошлые). Если action="guess", назови имя персонажа (1-3 слова).`,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['ask', 'guess'] },
+          text: { type: 'string' },
+        },
+        required: ['action', 'text'],
+      },
+    },
+  });
+
+  const raw = interaction.output_text?.trim();
+  if (!raw) {
+    throw new Error('Бот не смог выбрать ход.');
+  }
+  const parsed = JSON.parse(raw) as { action: 'ask' | 'guess'; text: string };
+  return {
+    action: parsed.action === 'guess' ? 'guess' : 'ask',
+    text: (parsed.text || 'Я человек?').trim().slice(0, 140),
+  };
+}
