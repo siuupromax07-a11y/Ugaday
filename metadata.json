@@ -1,0 +1,6 @@
+{
+  "name": "Кто я? — Угадай себя онлайн",
+  "description": "Мультиплеерная игра «Угадай себя» до 10 игроков с ИИ-ведущим, таймером хода, подсказками, чатом и синхронизацией через WebSocket и Cloudflare Workers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

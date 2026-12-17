@@ -1,0 +1,17 @@
+name = "kto-ya-multiplayer-worker"
+main = "src/worker.ts"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "GAME_ROOMS", class_name = "GameRoomDurableObject" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoomDurableObject"]
+
+# Optional: serve the built static HTML/CSS/JS frontend from ../dist directly on Cloudflare Workers!
+[assets]
+directory = "../dist"
+binding = "ASSETS"

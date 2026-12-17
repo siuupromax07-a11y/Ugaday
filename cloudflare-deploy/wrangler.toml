@@ -1,0 +1,16 @@
+name = "kto-ya-multiplayer"
+main = "worker.js"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "GAME_ROOMS", class_name = "GameRoomDurableObject" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoomDurableObject"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"

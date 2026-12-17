@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Кто я? — Угадай себя онлайн</title>
+    <meta
+      name="description"
+      content="Мультиплеерная игра «Угадай себя» до 10 игроков с ИИ-ведущим, таймером хода, подсказками, чатом и Cloudflare Workers."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="#" id="brand-home" class="brand">Кто я?</a>
+        <nav class="nav-links">
+          <button type="button" id="btn-open-rules" class="nav-link">Правила</button>
+          <button type="button" id="btn-open-worker" class="nav-link">Cloudflare Worker</button>
+        </nav>
+        <div class="topbar-action">
+          <button type="button" id="btn-top-action" class="btn btn-amber">Новая комната</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- LANDING / JOIN VIEW -->
+    <main id="view-landing" class="container landing-grid">
+      <section class="panel join-panel">
+        <div>
+          <h1 class="hero-title">Угадай своего персонажа за столом</h1>
+          <p class="hero-subtitle">
+            Комнаты до 10 игроков в реальном времени. Задавайте вопросы на «Да» и «Нет» под таймер, берите подсказки и играйте с друзьями или ИИ.
+          </p>
+
+          <form id="join-form" class="form-stack">
+            <div class="two-col">
+              <div class="field">
+                <label for="input-name">Ваше имя</label>
+                <input id="input-name" type="text" maxlength="24" placeholder="Например, Артём" required />
+              </div>
+              <div class="field">
+                <label for="input-room">Код комнаты</label>
+                <div class="input-row">
+                  <input id="input-room" type="text" maxlength="12" class="mono uppercase" placeholder="KTO84" required />
+                  <button type="button" id="btn-gen-code" class="btn btn-ghost" title="Новый код">↻</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Кто загадывает персонажей</label>
+              <div class="segmented" id="mode-segmented">
+                <button type="button" data-mode="ai" class="seg-btn active">Загадывает ИИ</button>
+                <button type="button" data-mode="friends" class="seg-btn">Участник рядом</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field">
+                <label for="select-category">Тематика (для ИИ)</label>
+                <select id="select-category">
+                  <option value="mix">Всё подряд</option>
+                  <option value="movies">Кино и сериалы</option>
+                  <option value="history">Исторические личности</option>
+                  <option value="games_anime">Игры и аниме</option>
+                  <option value="music_stars">Музыка и звёзды</option>
+                  <option value="animals_objects">Звери и предметы</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Таймер на ход</label>
+                <div class="segmented-4" id="timer-segmented">
+                  <button type="button" data-sec="30" class="seg-btn">30с</button>
+                  <button type="button" data-sec="45" class="seg-btn active">45с</button>
+                  <button type="button" data-sec="60" class="seg-btn">60с</button>
+                  <button type="button" data-sec="90" class="seg-btn">90с</button>
+                </div>
+              </div>
+            </div>
+
+            <button type="submit" id="btn-join" class="btn btn-amber btn-full">Войти за стол</button>
+          </form>
+        </div>
+
+        <div class="panel-footer">
+          <span id="ws-mode-label">Сервер: текущий домен (/ws)</span>
+          <button type="button" id="btn-config-worker" class="link-amber">Указать Cloudflare Worker</button>
+        </div>
+      </section>
+
+      <section class="felt-table preview-table">
+        <div class="table-meta">
+          <span>Стол на 1–10 игроков</span>
+          <span class="mono">HTML · CSS · JS + Cloudflare Workers</span>
+        </div>
+
+        <div class="preview-cards">
+          <div class="ivory-card tilt-left">
+            <div class="card-kicker">Алина · Кино</div>
+            <div class="card-title">Джек Воробей</div>
+          </div>
+          <div class="secret-card-back">
+            <div class="secret-emblem">?</div>
+            <div class="secret-label">Ваша карта</div>
+            <div class="secret-sub">Скрыта от вас</div>
+          </div>
+          <div class="ivory-card tilt-right">
+            <div class="card-kicker">Макс · Игры</div>
+            <div class="card-title">Геральт из Ривии</div>
+          </div>
+        </div>
+
+        <div class="steps-grid">
+          <div>
+            <h3>01. ИИ или друзья</h3>
+            <p>ИИ раздаст роли сам — или каждый участник загадает героя для соседа.</p>
+          </div>
+          <div>
+            <h3>02. Вопросы на таймере</h3>
+            <p>Задавайте вопросы на «Да/Нет» в свой ход, пока не вышел таймер.</p>
+          </div>
+          <div>
+            <h3>03. Подсказки и чат</h3>
+            <p>Берите до 3 подсказок, общайтесь в чате и называйте своего персонажа.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ROOM WORKSPACE -->
+    <main id="view-room" class="container room-workspace hidden">
+      <div class="room-toolbar">
+        <div id="room-meta" class="room-meta"></div>
+        <div class="toolbar-actions">
+          <button type="button" id="btn-copy-invite" class="btn btn-ghost btn-sm">Пригласить друзей</button>
+          <button type="button" id="btn-mute" class="btn btn-ghost btn-sm">Звук: Вкл</button>
+        </div>
+      </div>
+
+      <div id="invite-bar" class="invite-bar hidden">
+        <span class="invite-label">Ссылка для друзей:</span>
+        <input id="invite-url-input" type="text" readonly />
+        <button type="button" id="btn-copy-url-inline" class="btn btn-amber btn-sm">Копировать</button>
+      </div>
+
+      <div class="workspace-grid">
+        <section class="table-column">
+          <div class="felt-table active-table">
+            <!-- Turn Banner -->
+            <div id="turn-banner" class="turn-banner hidden">
+              <div>
+                <div class="muted-xs">Текущий ход</div>
+                <div id="turn-player-title" class="turn-title"></div>
+              </div>
+              <div class="timer-box">
+                <div class="timer-row">
+                  <span id="timer-status-text" class="muted-xs">Таймер хода</span>
+                  <span id="timer-value" class="mono timer-num">00:45</span>
+                </div>
+                <div class="timer-track">
+                  <div id="timer-fill" class="timer-fill"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Lobby Panel -->
+            <div id="phase-lobby" class="subpanel hidden">
+              <div class="subpanel-head">
+                <div>
+                  <h2>Сбор игроков за столом</h2>
+                  <p class="muted-xs">Пригласите до 10 друзей по ссылке или запускайте игру.</p>
+                </div>
+                <button type="button" id="btn-start-game" class="btn btn-amber">Начать игру</button>
+              </div>
+              <div id="host-settings" class="three-col">
+                <div class="field">
+                  <label for="room-mode">Режим</label>
+                  <select id="room-mode">
+                    <option value="ai">Загадывает ИИ</option>
+                    <option value="friends">Участник рядом (2+)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="room-category">Категория (ИИ)</label>
+                  <select id="room-category">
+                    <option value="mix">Всё подряд</option>
+                    <option value="movies">Кино и сериалы</option>
+                    <option value="history">Исторические личности</option>
+                    <option value="games_anime">Игры и аниме</option>
+                    <option value="music_stars">Музыка и звёзды</option>
+                    <option value="animals_objects">Звери и предметы</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="room-timer">Время на ход</label>
+                  <select id="room-timer">
+                    <option value="30">30 секунд</option>
+                    <option value="45">45 секунд</option>
+                    <option value="60">60 секунд</option>
+                    <option value="90">90 секунд</option>
+                  </select>
+                </div>
+              </div>
+              <div id="guest-waiting" class="muted-xs hidden">Ожидаем, пока хост комнаты запустит игру.</div>
+            </div>
+
+            <!-- Assigning Panel -->
+            <div id="phase-assigning" class="subpanel hidden">
+              <div id="assign-done" class="hidden text-center">
+                <h3 class="text-emerald">Персонаж загадан!</h3>
+                <p class="muted-xs">Ждём остальных участников за столом.</p>
+              </div>
+              <form id="assign-form" class="form-stack">
+                <div class="text-amber muted-xs">Тайное задание</div>
+                <h2 id="assign-title">Придумайте персонажа для соседа</h2>
+                <div class="input-row">
+                  <input id="input-assign" type="text" maxlength="48" placeholder="Например, Гарри Поттер" required />
+                  <button type="submit" class="btn btn-amber">Загадать</button>
+                </div>
+                <div class="chips-row" id="idea-chips"></div>
+              </form>
+            </div>
+
+            <!-- Active Question -->
+            <div id="active-question-card" class="ivory-panel hidden">
+              <div class="ivory-head">
+                <span id="aq-asker">Вопрос</span>
+                <span id="aq-counts" class="mono">Да: 0 · Нет: 0 · Частично: 0</span>
+              </div>
+              <p id="aq-text" class="aq-text"></p>
+              <div id="aq-ai-answer" class="ai-answer hidden"></div>
+              <div id="aq-vote-row" class="vote-grid hidden">
+                <button type="button" data-vote="yes" class="vote-btn vote-yes">Да</button>
+                <button type="button" data-vote="no" class="vote-btn vote-no">Нет</button>
+                <button type="button" data-vote="maybe" class="vote-btn vote-maybe">Частично</button>
+              </div>
+            </div>
+
+            <!-- Pending Guess Check -->
+            <div id="pending-guess-bar" class="pending-bar hidden">
+              <div>
+                <div class="muted-xs text-dark">Проверка ответа</div>
+                <div id="pending-guess-text" class="font-bold text-dark"></div>
+              </div>
+              <div id="pending-guess-actions" class="input-row">
+                <button type="button" id="btn-accept-guess" class="btn btn-emerald btn-sm">Засчитать</button>
+                <button type="button" id="btn-reject-guess" class="btn btn-dark btn-sm">Мимо</button>
+              </div>
+            </div>
+
+            <!-- 10 Player Seats -->
+            <div id="players-grid" class="players-grid"></div>
+
+            <!-- Game Over Leaderboard -->
+            <div id="phase-gameover" class="subpanel hidden">
+              <div class="subpanel-head">
+                <h2 id="gameover-title">Итоги раунда</h2>
+                <button type="button" id="btn-next-round" class="btn btn-amber">Следующий раунд</button>
+              </div>
+              <div class="table-wrap">
+                <table class="score-table">
+                  <thead>
+                    <tr>
+                      <th>Игрок</th>
+                      <th>Персонаж</th>
+                      <th class="num">Вопросы</th>
+                      <th class="num">Подсказки</th>
+                      <th class="num">Очки</th>
+                    </tr>
+                  </thead>
+                  <tbody id="leaderboard-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- My Hints -->
+            <div id="hints-tray" class="subpanel hidden">
+              <div class="subpanel-head">
+                <div>
+                  <span class="font-bold">Ваши личные подсказки</span>
+                  <span id="hints-counter" class="muted-xs"></span>
+                </div>
+                <button type="button" id="btn-request-hint" class="btn btn-ghost btn-sm">Попросить подсказку у ИИ</button>
+              </div>
+              <ul id="hints-list" class="hints-list"></ul>
+            </div>
+          </div>
+
+          <!-- Turn Action Console -->
+          <div id="turn-console" class="panel turn-console hidden">
+            <div class="subpanel-head">
+              <span class="text-amber font-bold">Ваш ход — задайте вопрос или угадайте себя</span>
+              <button type="button" id="btn-end-turn" class="btn btn-ghost btn-sm">Передать ход</button>
+            </div>
+            <div id="quick-questions" class="chips-row"></div>
+            <div class="two-col">
+              <form id="question-form" class="input-row">
+                <input id="input-question" type="text" maxlength="180" placeholder="Свой вопрос (на Да/Нет)..." />
+                <button type="submit" class="btn btn-white">Спросить</button>
+              </form>
+              <form id="guess-form" class="input-row">
+                <input id="input-guess" type="text" maxlength="64" placeholder="Я думаю, я — ..." />
+                <button type="submit" class="btn btn-amber">Угадать!</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chat Sidebar -->
+        <aside class="panel chat-panel">
+          <div class="chat-head">
+            <span class="font-bold">Чат и лента хода</span>
+            <span id="chat-count" class="muted-xs mono">0</span>
+          </div>
+          <div id="chat-list" class="chat-list"></div>
+          <form id="chat-form" class="chat-form">
+            <input id="input-chat" type="text" maxlength="240" placeholder="Написать в чат..." />
+            <button type="submit" class="btn btn-amber">Отправить</button>
+          </form>
+        </aside>
+      </div>
+    </main>
+
+    <!-- Worker Config Modal -->
+    <div id="modal-worker" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>Подключение Cloudflare Worker</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-worker">✕</button>
+        </div>
+        <p class="muted-sm">
+          Если сайт загружен на Cloudflare Pages, укажите адрес вашего WebSocket-воркера (например, <code>wss://kto-ya-multiplayer.&lt;user&gt;.workers.dev/ws</code>). Если вы задеплоили всё через <code>wrangler deploy</code> с <code>[assets]</code>, оставьте поле пустым.
+        </p>
+        <div class="field">
+          <label for="input-worker-url">WebSocket URL воркера</label>
+          <input id="input-worker-url" type="url" placeholder="wss://your-worker.workers.dev/ws" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-worker-reset" class="btn btn-ghost">Текущий домен</button>
+          <button type="button" id="btn-worker-save" class="btn btn-amber">Сохранить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rules Modal -->
+    <div id="modal-rules" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>Правила игры «Кто я?»</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-rules">✕</button>
+        </div>
+        <div class="rules-body">
+          <p><strong>01. Скрытая карта:</strong> до 10 игроков получают персонажей. Все видят вашу карту, кроме вас.</p>
+          <p><strong>02. Вопросы и таймер:</strong> задавайте вопросы на «Да/Нет», пока тикает таймер хода.</p>
+          <p><strong>03. Подсказки и победа:</strong> используйте до 3 подсказок от ИИ или намёки друзей и назовите своё имя.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-amber" data-close-modal="modal-rules">Понятно</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
